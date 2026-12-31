@@ -2,6 +2,13 @@
 
 Bản mới nhất ở trên cùng. Tải tại [trang phát hành](https://github.com/kiichingo/dock-studio/releases).
 
+## 1.2.1 (31/12/2026)
+
+- Hỏi trước khi cập nhật, kèm ghi chú bản mới. Bấm một nút là tự cài.
+- Chọn được: hỏi trước, tự cập nhật, hoặc không kiểm tra.
+- Sửa lỗi dock đè lên app và video toàn màn hình.
+- Đang toàn màn hình, giữ chuột ở mép dưới để gọi dock.
+
 ## 1.2 (31/12/2026)
 
 **Chạy trên máy đời cũ hơn**

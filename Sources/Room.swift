@@ -31,7 +31,7 @@ final class Room {
     private var on: Bool { let c = Store.shared.config; return c.hideMode == .always && c.room != .none }
 
     func tick(_ docks: [DockController]) {
-        guard on || !fits.isEmpty, !working, NSEvent.pressedMouseButtons == 0 || only != nil, !docks.contains(where: \.overview), AXIsProcessTrusted(), let main = NSScreen.screens.first else { return }
+        guard on || !fits.isEmpty, !working, NSEvent.pressedMouseButtons == 0 || only != nil, !docks.contains(where: { $0.overview || $0.full != .no }), AXIsProcessTrusted(), let main = NSScreen.screens.first else { return }
         let flip = main.frame.maxY, s = Store.shared, pets = Pets.shared
         let tall = pets.hidden || pets.actors.isEmpty ? 0 : pets.actors.map { 48 * pets.scale($0) + Pets.lift(s.theme) * pets.size }.max()!
         // Toạ độ cửa sổ tính từ trên xuống. Đáy là chân dock: mép màn hình, hoặc mép trên Dock macOS nếu Dock đó còn hiện.

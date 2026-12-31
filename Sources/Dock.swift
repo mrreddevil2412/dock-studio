@@ -60,7 +60,14 @@ final class DockController: NSObject {
     /// Dock cũ đang bị gọi lên (Mission Control, hoặc một app xin chú ý): Dock Studio luôn hiện để che nó, nhưng không được xê dịch.
     var overview = false { didSet { if overview != oldValue { wake() } } }
     var menuOpen = false { didSet { sync() } }
-    var forced: Bool { menuOpen || Popup.shared.owner === self || AppDelegate.shared.windowOpen || dropping || Arranger.shared.kind != nil }
+    var forced: Bool { menuOpen || Popup.shared.owner === self || (AppDelegate.shared.windowOpen && full == .no) || dropping || Arranger.shared.kind != nil }
+    /// Đang xem toàn màn hình trên màn hình này. Lúc đó mọi chế độ ẩn hiện đều coi như ẩn.
+    private(set) var full = Full.no { didSet { guard full != oldValue else { return }
+        edgeAt = nil; edgeReveal = false; petUntil = 0; if full == .cover { hush() }
+        if full == .space, !forced { state.reveal = 0; amp = 0; if state.primary { Pets.shared.rest() } }      // macOS chuyển cảnh ngay, dock trượt từ từ sẽ đè lên app
+        wake() } }
+    var fakeFull: Full?         // bài tự kiểm tra
+    private var edgeAt: Double?, edgeSpent = false, moved = 0.0
     var holding: PetActor?
     private var dropping = false
     private var petUntil = 0.0
@@ -77,7 +84,7 @@ final class DockController: NSObject {
         panel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.dockWindow)) + 1)   // trên Dock cũ khi Mission Control gọi nó lên
         // Lúc tự kiểm tra phải nằm trên dock thật, vì cửa sổ bị che kín thì macOS ngừng vẽ.
         if let k = ProcessInfo.processInfo.environment["BEN_SELFTEST"] { panel.level = NSWindow.Level(rawValue: panel.level.rawValue + (k == "thu" ? 1 : 2)) }
-        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+        panel.collectionBehavior = Full.joins ? [.canJoinAllSpaces, .stationary, .ignoresCycle] : [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenNone]
         panel.hidesOnDeactivate = false; panel.isMovable = false; panel.acceptsMouseMovedEvents = true
         panel.ignoresMouseEvents = true; panel.animationBehavior = .none; panel.isReleasedWhenClosed = false
         panel.title = "Dock Studio"
@@ -212,14 +219,17 @@ final class DockController: NSObject {
     func pointer(_ s: NSPoint, dragging: Bool = false) {
         let p = CGPoint(x: s.x - panel.frame.minX, y: s.y - panel.frame.minY)
         let onScreen = NSMouseInRect(s, screen.frame.insetBy(dx: -1, dy: -1), false)
-        prevMouseX = mouse.x; mouse = p
+        let was = mouse; prevMouseX = mouse.x; mouse = p
         let xs = p.x >= state.x0 && p.x <= state.x0 + state.total
         var top = Self.margin + state.height
         if amp > 0.2, let sl = slot(at: p.x), sl.item.isIcon { top = max(top, Self.margin + 14 + sl.icon) }
         let shown = state.reveal > 0.5
         let now = onScreen && shown && xs && p.y >= -2 && p.y <= top
         if now != inside { inside = now }
-        if onScreen && xs && p.y >= -3 && p.y <= 3 { edgeReveal = true }
+        if abs(p.x - was.x) + abs(p.y - was.y) > 0.5 { moved = CACurrentMediaTime() }
+        let edge = onScreen && xs && p.y >= -3 && p.y <= 3
+        if !edge { edgeAt = nil; edgeSpent = false }
+        if edge, full == .no { edgeReveal = true } else if edge, full == .space { nudge() }
         else if edgeReveal && !(onScreen && p.x > state.x0 - 40 && p.x < state.x0 + state.total + 40 && p.y < top + 36) { edgeReveal = false }
         let pet = onScreen && shown && state.primary && !now ? Pets.shared.hit(p, state.k) : nil
         if pet?.id != state.petHover { state.petHover = pet?.id }
@@ -234,14 +244,27 @@ final class DockController: NSObject {
         if now || amp > 0.001 || edgeReveal || state.reveal < 1 { wake() }
     }
 
+    /// Đang toàn màn hình: phải giữ chuột ở mép dưới một nhịp thì dock mới lên. Để chuột nằm yên ở đó (đang xem phim) thì dock lại ẩn, tới khi chuột rời mép.
+    private func nudge() {
+        guard !edgeSpent, !edgeReveal, NSEvent.pressedMouseButtons == 0 else { return }
+        guard edgeAt == nil else { return }
+        let t = CACurrentMediaTime(); edgeAt = t
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in guard let self, self.edgeAt == t, self.full == .space else { return }; self.moved = CACurrentMediaTime(); self.edgeReveal = true; self.wake() }
+    }
+    private func idle() {
+        guard full == .space, edgeReveal, !forced, mouse.y <= 3, CACurrentMediaTime() - moved > 2.5 else { return }
+        edgeReveal = false; edgeSpent = true; edgeAt = nil; wake()
+    }
+
     private var lastPointer = 0.0
     /// macOS có lúc không báo chuột di chuyển (đang mở trình đơn, đổi màn hình, đổi app). Đọc lại vị trí để dock không bị giữ ở trạng thái hiện.
     func checkPointer() {
+        idle()
         guard inside || edgeReveal || state.hovered != nil, CACurrentMediaTime() - lastPointer > 0.5, !AppDelegate.shared.fakeMouse, holding == nil, state.drag == nil, Arranger.shared.kind == nil else { return }
         pointer(NSEvent.mouseLocation)
     }
     /// Những gì đang giữ dock, để đọc khi thử.
-    var why: String { "reveal \(state.reveal) menu \(menuOpen) popup \(Popup.shared.owner === self) window \(AppDelegate.shared.windowOpen) drop \(dropping) arrange \(Arranger.shared.kind != nil) overview \(overview) edge \(edgeReveal) covered \(covered) pet \(Pets.shared.busy) visible \(visible) link \(link?.isPaused == false)" }
+    var why: String { "reveal \(state.reveal) menu \(menuOpen) popup \(Popup.shared.owner === self) window \(AppDelegate.shared.windowOpen) drop \(dropping) arrange \(Arranger.shared.kind != nil) overview \(overview) edge \(edgeReveal) full \(full.rawValue) covered \(covered) pet \(Pets.shared.busy) visible \(visible) link \(link?.isPaused == false)" }
     var hiddenNow: Bool { state.reveal < 0.01 }
 
     // MARK: Vòng vẽ
@@ -263,6 +286,7 @@ final class DockController: NSObject {
     func ring(_ path: String) {
         let id = "a:" + path; if ProcessInfo.processInfo.environment["BEN_LOG"] != nil { print("NHAY?", path, slot(id: id) != nil, state.reveal, visible); fflush(stdout) }
         guard let s = slot(id: id), launching[id] == nil, state.drag == nil else { return }
+        if full == .cover { return }        // đang xem phim hay chơi game thì không nhảy đè lên
         ringing[id] = CACurrentMediaTime(); wake()
         guard state.reveal < 0.3 || !visible else { return }
         pops.filter { $0.path == path }.forEach(drop)
@@ -291,7 +315,7 @@ final class DockController: NSObject {
 
         // Đang chơi, cho ăn hay vuốt ve thú thì dock chờ xong, thêm một nhịp rồi mới ẩn.
         if state.primary, Pets.shared.busy { petUntil = t + 1.4 }
-        let show = forced || t < petUntil || overview || edgeReveal || cfg.hideMode == .always || (cfg.hideMode == .dodge && !covered)
+        let show = forced || edgeReveal || (full == .no && (t < petUntil || overview || cfg.hideMode == .always || (cfg.hideMode == .dodge && !covered)))
         let rT = show ? 1.0 : 0.0
         if abs(state.reveal - rT) > 0.003 { state.reveal += (rT - state.reveal) * (1 - exp(-dt * 13)); busy = true } else if state.reveal != rT { state.reveal = rT; if rT == 0, state.primary { Pets.shared.rest() } }
 
@@ -337,12 +361,20 @@ final class DockController: NSObject {
     /// Có cửa sổ nào nằm đè lên chỗ của dock không. Chỉ đọc khung cửa sổ nên không cần cấp quyền.
     var ownOnly = false     // bài tự kiểm tra chỉ xét cửa sổ của chính nó
     func checkCover() {
-        guard cfg.hideMode == .dodge, let main = NSScreen.screens.first else { return }
+        guard let main = NSScreen.screens.first else { return }
+        let inSpace = fakeFull.map { $0 == .space } ?? Full.space(screen)
+        if inSpace { full = .space; return }
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        do {
+            let s = screen.frame, h = main.frame.maxY, d = dockRect
+            let c = Full.covers(list, CGRect(x: s.minX, y: h - s.maxY, width: s.width, height: s.height), CGRect(x: d.minX, y: h - d.maxY, width: d.width, height: d.height), own: ownOnly)
+            full = fakeFull ?? (c ? .cover : .no)
+        }
+        guard cfg.hideMode == .dodge else { return }
         var d = dockRect.insetBy(dx: 0, dy: 2)
         if Store.shared.theme.scene { d.size.height += 30 * state.k }      // cảnh vẽ cao hơn mép dock
         let flip = main.frame.maxY
         let r = CGRect(x: d.minX, y: flip - d.maxY, width: d.width, height: d.height)
-        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
         let c = list.contains { w in
             guard (w[kCGWindowLayer as String] as? Int) == 0, !ownOnly || (w[kCGWindowOwnerPID as String] as? Int32) == getpid(), (w[kCGWindowAlpha as String] as? Double ?? 1) > 0.05,
                   let b = w[kCGWindowBounds as String] as? NSDictionary, let f = CGRect(dictionaryRepresentation: b) else { return false }

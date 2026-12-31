@@ -72,7 +72,14 @@ struct Config: Codable {
     var badges = false
     var ring = true            // nhảy khi có thông báo mới
     var replaceDock = false
-    var autoUpdate = true
+    var autoUpdate = true      // có tìm bản mới không
+    var askUpdate = true       // hỏi trước khi cài
+    var laterVersion = ""      // bản người dùng bấm Để sau, và hỏi lại khi nào
+    var laterUntil = 0.0
+    var updates: UpdateMode {
+        get { !autoUpdate ? .off : askUpdate ? .ask : .auto }
+        set { autoUpdate = newValue != .off; if newValue != .off { askUpdate = newValue == .ask } }
+    }
     var welcomed = false
     var workspaces: [Workspace] = []
     var current = ""

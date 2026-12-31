@@ -83,7 +83,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         ]
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in self?.buildDocks() }
         let wc = NSWorkspace.shared.notificationCenter
-        for x in [NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.didActivateApplicationNotification] { wc.addObserver(forName: x, object: nil, queue: .main) { [weak self] _ in self?.docks.forEach { $0.checkCover() } } }
+        for x in [NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.didActivateApplicationNotification] { wc.addObserver(forName: x, object: nil, queue: .main) { [weak self] _ in
+            self?.docks.forEach { $0.checkCover() }; for d in [0.05, 0.25] { DispatchQueue.main.asyncAfter(deadline: .now() + d) { self?.docks.forEach { $0.checkCover() } } }
+        } }
 
         for x in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification] { NotificationCenter.default.addObserver(forName: x, object: nil, queue: .main) { [weak self] _ in self?.docks.forEach { $0.checkCover(); $0.sync() } } }
         wc.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { n in
@@ -127,6 +129,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if args.contains("--relaunch-test") { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.relaunch("capture") } }
         if let i = args.firstIndex(of: "--panel"), args.count > i + 1, let k = WidgetKind(rawValue: args[i + 1]) { DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { self.show(k) } }
         let env = ProcessInfo.processInfo.environment
+        if env["BEN_ASK"] != nil { Task { @MainActor in await Updater.shared.check(); print("HOI", Updater.shared.step, Updater.shared.notes.count); fflush(stdout); AskWindow.shared.show(front: false)
+            if let k = ["ngay": "\r", "sau": "\u{1b}"][env["BEN_ASK"]!] { DispatchQueue.main.asyncAfter(deadline: .now() + 2) { AskWindow.shared.press(k) }; DispatchQueue.main.asyncAfter(deadline: .now() + 8) { print("BUOC CAP NHAT", Updater.shared.step); fflush(stdout) } } } }
         if env["BEN_UPDATE"] != nil { Task { @MainActor in let u = Updater.shared; print("BAN", Updater.current, "tu cai:", u.canInstall); await u.check(); print("HOI", u.step); await u.load(); print("TAI", u.step); fflush(stdout); if env["BEN_UPDATE"] == "cai" { u.install() } else { exit(0) } } }
         if let t = env["BEN_SNDTEST"] { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.soundTest(t) } }
         if let id = env["BEN_MOUSE"] { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { if let c = self.docks.first, let s = c.slot(id: id) { c.pointer(NSPoint(x: c.panel.frame.minX + s.x + s.w / 2, y: c.panel.frame.minY + 35)) } } }
@@ -184,7 +188,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func relaunch(_ panel: String? = nil) {
         let p = Process(); p.executableURL = URL(fileURLWithPath: "/bin/sh")
         p.arguments = ["-c", "while kill -0 $1 2>/dev/null; do sleep 0.1; done; open \"$0\" ${2:+--args --panel $2}", Bundle.main.bundlePath, "\(getpid())", panel ?? ""]
-        guard (try? p.run()) != nil else { return }
+        if ProcessInfo.processInfo.environment["BEN_HOME"] == nil { guard (try? p.run()) != nil else { return } }      // lúc thử thì chỉ thoát, không mở app thật
         relaunching = true; NSApp.terminate(nil)
     }
     func applicationWillTerminate(_ n: Notification) { Store.shared.saveNow(); if !relaunching { SystemDock.restore() } }
@@ -365,6 +369,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func paceTest(_ check: (String, Bool) -> Void) {
         var p = Pace(), t = 0.0; for _ in 0..<400 { t += 0.0166; p.tick(0.0166, t, mode: .auto) }; check("máy kịp thì giữ 60 hình", !p.half)
         for _ in 0..<400 { t += 0.04; p.tick(0.04, t, mode: .auto) }; check("chỉ máy Intel mới tự xuống 30", p.half == Machine.intel)
+        var cu = Config(); check("mặc định: có bản mới thì hỏi", cu.updates == .ask && AskWindow.due("9.0", cu))
+        cu.laterVersion = "9.0"; cu.laterUntil = Date().timeIntervalSince1970 + 60; check("bấm Để sau thì chưa hỏi lại bản đó", !AskWindow.due("9.0", cu) && AskWindow.due("9.1", cu))
+        cu.laterUntil = 0; check("quá ba ngày thì hỏi lại", AskWindow.due("9.0", cu))
+        cu.updates = .auto; check("tự cập nhật thì không hỏi", !AskWindow.due("9.0", cu) && cu.autoUpdate); cu.updates = .off; check("tắt kiểm tra thì không hỏi", !AskWindow.due("9.0", cu) && !cu.autoUpdate)
+        let nl = NoteLine.read([("9.1", "**Mới**\n\n- Một `mã`\n- Hai\n\n## Cài đặt\n\n1. Bỏ"), ("9.0", "Chữ thường\n\nSHA-256: x")]); check("đọc ghi chú phát hành", nl.map(\.kind) == [.version, .head, .item, .item, .version, .text] && nl[1].text == "Mới")
         p.tick(0.04, t, mode: .full); check("chọn luôn 60 thì không xuống", !p.half); p.tick(0.01, t, mode: .calm); check("chọn 30 thì xuống", p.half)
     }
     /// Dock cũ bị gọi lên bao nhiêu lần thì dock này vẫn đứng yên từng điểm ảnh.
@@ -401,6 +410,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         v.rightMouseDown(with: NSEvent.mouseEvent(with: .rightMouseDown, location: CGPoint(x: 40, y: 35), modifierFlags: [], timestamp: 0, windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!)
         NotificationCenter.default.removeObserver(o)
+        // Dọn dẹp cần thêm vài vòng lặp chính khi máy đang bận; quá một giây thì coi là rò bộ nhớ.
+        let end = CACurrentMediaTime() + 1; var spins = 0
+        while old != nil, CACurrentMediaTime() < end { autoreleasepool { _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.02)) }; spins += 1 }
+        print("DON", old == nil, spins, String(format: "%.2f s", CACurrentMediaTime() - end + 1)); fflush(stdout)
         check("dựng lại dock lúc menu đang mở", opened && docks.first != nil && old == nil)      // dock cũ phải được giải phóng thật, nếu không bài này vô nghĩa
     }
     /// Dock phải ẩn và hiện đúng ở từng chế độ, kể cả khi Cài đặt đang mở.
@@ -425,6 +438,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             ("Đóng Cài đặt vẫn ẩn", { self.settings?.close() }, { c.hiddenNow && self.settings == nil }),
             ("Mở bảng thì dock hiện", { Popup.shared.show(.workspaces, c, c.slot(id: "ws")!, key: false) }, { !c.hiddenNow }),
             ("Đóng bảng thì ẩn", { Popup.shared.close(); c.pointer(far) }, { c.hiddenNow }),
+            ("Luôn hiện: dock hiện", { s.config.hideMode = .always }, { !c.hiddenNow }),
+            ("Luôn hiện: app toàn màn hình thì ẩn", { c.fakeFull = .space; c.checkCover() }, { c.hiddenNow }),
+            ("Toàn màn hình: thú chơi hay Dock cũ lên vẫn ẩn", { c.overview = true; if let a = Pets.shared.actors.first { Pets.shared.stroke(a.id) }; c.sync() }, { c.hiddenNow }),
+            ("Toàn màn hình: giữ chuột ở mép dưới thì hiện", { c.overview = false; c.pointer(edge) }, { !c.hiddenNow }),
+            ("", {}, { true }),
+            ("Toàn màn hình: chuột nằm yên thì ẩn lại", {}, { c.checkPointer(); return true }),
+            ("Toàn màn hình: đã ẩn lại", { c.checkPointer(); c.pointer(edge) }, { c.hiddenNow }),
+            ("Phủ kín: chạm mép dưới vẫn ẩn", { c.pointer(far); c.fakeFull = .cover; c.checkCover(); c.pointer(edge); c.ring(Store.finder) }, { c.hiddenNow && c.pops.isEmpty }),
+            ("Thoát toàn màn hình thì hiện lại", { c.pointer(far); c.fakeFull = Full.no; c.checkCover() }, { !c.hiddenNow }),
+            ("Về lại tự ẩn", { c.fakeFull = nil; Pets.shared.rest(); s.config.hideMode = .auto; c.sync() }, { true }),
+            ("", {}, { true }),
             ("Mission Control thì hiện", { c.overview = true }, { !c.hiddenNow }),
             ("Thoát Mission Control thì ẩn", { c.overview = false }, { c.hiddenNow }),
             ("Kéo tệp vào rồi huỷ thì ẩn", { _ = c.dropHover(CGPoint(x: f.width / 2, y: 30), []); _ = c.dropHover(nil, []); c.pointer(far) }, { c.hiddenNow }),
@@ -531,7 +555,7 @@ extension AppDelegate: NSMenuDelegate {
         for w in s.config.workspaces { m.act(w.name, w.symbol) { s.config.current = w.id }.state = w.id == s.config.current ? .on : .off }
         m.addItem(.separator())
         if !Pets.shared.list.isEmpty { m.act(Pets.shared.hidden ? "Hiện thú" : "Ẩn thú", Pets.shared.hidden ? "eye" : "eye.slash") { Pets.shared.hidden.toggle() }; m.addItem(.separator()) }
-        if Updater.shared.step == .ready { m.act("Cài bản \(Updater.shared.release?.version ?? "") và mở lại", "arrow.down.circle") { Updater.shared.install() } }
+        if Updater.shared.step == .found || Updater.shared.step == .ready { m.act("Có bản \(Updater.shared.release?.version ?? "")…", "arrow.down.circle") { AskWindow.shared.show(front: true) } }
         m.act("Cài đặt…", "gearshape") { self.openSettings() }.keyEquivalent = ","
         m.act("Thoát Dock Studio", "power") { NSApp.terminate(nil) }.keyEquivalent = "q"
     }

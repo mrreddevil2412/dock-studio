@@ -11,6 +11,7 @@ import SwiftUI
     enum Step: Equatable { case idle, checking, latest, found, loading, ready, failed(String) }
     private(set) var step = Step.idle
     private(set) var release: Release?
+    private(set) var notes: [NoteLine] = []
     @ObservationIgnored private var fresh: URL?
     @ObservationIgnored private var checked = Date.distantPast
 
@@ -33,15 +34,41 @@ import SwiftUI
 
     // MARK: Tìm và tải
 
-    /// Gọi mỗi phút: sáu giờ hỏi GitHub một lần, có bản mới thì tải, máy rảnh thì cài.
+    /// Gọi mỗi phút: sáu giờ hỏi GitHub một lần, có bản mới thì tải sẵn. Rồi hỏi người dùng, hoặc đợi máy rảnh mà cài nếu họ đã chọn tự cập nhật.
     func tick() {
-        guard Store.shared.config.autoUpdate else { return }
-        if Date().timeIntervalSince(checked) > 6 * 3600, step != .loading, step != .ready { Task { @MainActor in await check(); if step == .found, canInstall { await load() } } }
-        else if step == .ready, quiet { install() }
+        guard Store.shared.config.autoUpdate, AskWindow.shared.window == nil, step != .loading, step != .checking else { return }
+        Task { @MainActor in
+            if Date().timeIntervalSince(checked) > 6 * 3600, step != .ready { await check() }
+            await follow()
+        }
     }
+    @MainActor private func follow() async {
+        guard step == .found || step == .ready, let r = release else { return }
+        let ask = Store.shared.config.askUpdate
+        guard !ask || AskWindow.due(r.version, Store.shared.config) else { return }
+        if step == .found, canInstall { await load(); guard step == .ready else { return } }
+        if !ask { if step == .ready, quiet { install() } }
+        else if AskWindow.shared.window == nil, !occupied { AskWindow.shared.show(front: false) }
+    }
+    /// Người dùng tự bấm kiểm tra: có bản mới thì tải rồi hỏi ngay, kể cả khi trước đó đã bấm Để sau.
+    @MainActor func look() async {
+        await check(); if step == .found { if canInstall { await load() }; if step == .ready || step == .found { AskWindow.shared.show(front: true) } }
+    }
+    /// Người dùng bấm Cập nhật ngay.
+    @MainActor func now() async {
+        if case .failed = step, release != nil { step = .found }
+        await load(); install()
+    }
+    /// Người dùng bấm Để sau: bỏ gói đã tải, để lần sau còn tìm được bản mới hơn nữa.
+    func shelve() {
+        guard step == .ready else { return }
+        if let fresh { try? FileManager.default.removeItem(at: fresh.deletingLastPathComponent()) }; fresh = nil; step = .found
+    }
+    /// Đang quay, ghi âm, xem toàn màn hình, hay mở bảng của app thì chưa hỏi, chưa cài.
+    private var occupied: Bool { Capture.shared.on || Voice.shared.on || Popup.shared.isOpen || AppDelegate.shared.docks.contains { $0.full != .no } }
     /// Không cài lúc đang quay, ghi âm, hẹn giờ, mở cửa sổ của app, hay vừa chạm chuột và bàn phím.
     private var quiet: Bool {
-        !Capture.shared.on && !Voice.shared.on && !Focus.shared.active && !Popup.shared.isOpen && !NSApp.windows.contains { $0.isVisible && $0.styleMask.contains(.titled) }
+        !occupied && !Focus.shared.active && !NSApp.windows.contains { $0.isVisible && $0.styleMask.contains(.titled) }
             && CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!) > (Double(Self.env["BEN_IDLE"] ?? "") ?? 120)
     }
 
@@ -54,7 +81,19 @@ import SwiftUI
         else { step = .failed("Chưa hỏi được GitHub. Dock Studio sẽ thử lại sau."); return }
         let v = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
         guard Self.newer(v, than: Self.current) else { step = .latest; return }
+        notes = NoteLine.read(await Self.history(q) ?? [(v, o["body"] as? String ?? "")])
         release = Release(version: v, zip: zip, page: page); step = .found
+    }
+
+    /// Ghi chú của mọi bản mới hơn bản đang dùng, để ai bỏ qua vài bản vẫn đọc đủ.
+    private static func history(_ latest: URLRequest) async -> [(version: String, body: String)]? {
+        var q = latest; q.url = URL(string: env["BEN_FEEDS"] ?? feed.absoluteString.replacingOccurrences(of: "/latest", with: "?per_page=20"))
+        guard let (d, _) = try? await URLSession.shared.data(for: q), let l = try? JSONSerialization.jsonObject(with: d) as? [[String: Any]] else { return nil }
+        let r = l.compactMap { x -> (version: String, body: String)? in
+            guard x["draft"] as? Bool != true, x["prerelease"] as? Bool != true, let t = x["tag_name"] as? String, let b = x["body"] as? String else { return nil }
+            let v = t.hasPrefix("v") ? String(t.dropFirst()) : t; return newer(v, than: current) ? (v, b) : nil
+        }.sorted { newer($0.version, than: $1.version) }
+        return r.isEmpty ? nil : r
     }
 
     @MainActor func load() async {
@@ -104,14 +143,13 @@ struct UpdateSection: Seen {
     var u = Updater.shared
     var seen: some View {
         Section("Cập nhật") {
-            Toggle(isOn: $s.config.autoUpdate) { Text("Tự động cập nhật"); Text(u.canInstall ? "Tải bản mới từ GitHub và cài khi bạn rời máy vài phút. Dock tắt rồi mở lại trong giây lát." : "Báo khi có bản mới. Bản đang dùng không tự cài được, bạn tải về rồi chép đè.") }
+            Picker(selection: $s.config.updates) { ForEach(UpdateMode.allCases, id: \.self) { Text($0.title).tag($0) } } label: { Text("Khi có bản mới"); Text(u.canInstall || s.config.updates == .off ? s.config.updates.detail : "Bản đang dùng không tự cài được, bạn tải về rồi chép đè.") }
             LabeledContent {
                 switch u.step {
                 case .checking, .loading: ProgressView().controlSize(.small)
-                case .found where u.canInstall: Button("Tải và cài") { Task { await u.load(); u.install() } }
-                case .found: Button("Mở trang tải") { u.release.map { _ = NSWorkspace.shared.open($0.page) } }
-                case .ready: Button("Cài ngay") { u.install() }
-                default: Button("Kiểm tra ngay") { Task { await u.check() } }
+                case .found: Button("Xem bản mới") { AskWindow.shared.show(front: true) }
+                case .ready: Button("Xem và cài") { AskWindow.shared.show(front: true) }
+                default: Button("Kiểm tra ngay") { Task { await u.look() } }
                 }
             } label: { Text("Phiên bản \(Updater.current)"); if let t = note { Text(t) } }
         }

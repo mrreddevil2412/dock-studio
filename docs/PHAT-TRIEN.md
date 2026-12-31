@@ -114,6 +114,14 @@ Cài đặt, mục Tiện ích: kéo thẻ xuống dock để thêm, kéo trên 
 
 `Sources/Pulse.swift`. Một luồng riêng gõ vào vòng lặp chính mỗi giây. Kẹt 6 giây thì ghi `~/Library/Logs/Dock Studio/ket-*.txt` (bước đang làm, máy, macOS, màn hình, mẫu của `sample`); kẹt 45 giây thì trả Dock macOS, thoát và mở lại một lần ở chế độ nhẹ. Thử bằng `BEN_HANG=60 BEN_HANG_LIMIT=12`; `BEN_MODAL=1` để chắc rằng hộp thoại mở lâu không bị tính là kẹt. Gõ vào vòng lặp chứ không vào `DispatchQueue.main`, vì hàng đợi chính đứng im khi menu mở từ trong nó.
 
+## Tự cập nhật
+
+`Sources/Update.swift` tìm, tải, đối chiếu chữ ký, thay app; `Sources/Ask.swift` là hộp hỏi. Tải xong và đúng chữ ký rồi mới hỏi. `askUpdate` mặc định bật, chỉ tắt khi người dùng bấm Cập nhật ngay mà còn dấu tick. Thử: `BEN_FEED`, `BEN_FEEDS` trỏ tới tệp JSON (`file://`), `BEN_ASK=ngay` hoặc `sau` để tự bấm nút, `BEN_IDLE=0` để coi như máy rảnh.
+
+## Toàn màn hình
+
+`Sources/Full.swift`. Dock thuộc mọi Space nên macOS vẫn đặt nó lên trên app toàn màn hình; phải tự ẩn. `space`: Space của nút xanh, hỏi bằng `CGSCopyManagedDisplaySpaces` (lệnh nội bộ, lấy qua `dlsym`; không có thì dock dùng `.fullScreenNone`). `cover`: cửa sổ lớp thường phủ kín cả màn hình và thanh menu đã ẩn. Phải đủ cả hai điều kiện, vì có app đặt sẵn một tấm trong suốt phủ màn hình.
+
 ## Hạn mức AI
 
 `Sources/Quota.swift`. Codex: `codex app-server`, gọi `account/rateLimits/read`. Claude: `claude -p /usage --output-format json`, đọc các dòng "Current session" và "Current week"; đây là chữ cho người đọc nên có thể đổi theo bản Claude Code. Không đọc file đăng nhập hay Keychain. Hỏi mười phút một lần khi thẻ ở trên dock. `BEN_QUOTA=1` dùng số mẫu.
